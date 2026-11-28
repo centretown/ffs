@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"time"
 
 	"github.com/centretown/v4l"
 	ffmpeg "github.com/u2takey/ffmpeg-go"
@@ -107,12 +106,14 @@ func (activity *Activity) Run(startChan, endChan chan *Activity) {
 func (activity *Activity) Pipe(writer *io.PipeWriter, done chan int) {
 
 	var (
-		err     error
-		device  *v4l.Device
-		buf     *v4l.Buffer
-		bufInfo v4l.BufferInfo
-		pixels  []byte
-		count   int
+		err       error
+		device    *v4l.Device
+		buf       *v4l.Buffer
+		bufInfo   v4l.BufferInfo
+		v4lConfig v4l.DeviceConfig
+		rings     [][]byte
+		ringIndex = 0
+		byteCount int
 	)
 
 	defer func() {
@@ -136,13 +137,24 @@ func (activity *Activity) Pipe(writer *io.PipeWriter, done chan int) {
 	if err != nil {
 		return
 	}
-	pixels = make([]byte, bufInfo.BufferSize)
-	log.Printf("buffer size %d", bufInfo.BufferSize)
 
-	time.Sleep(time.Second * 1)
+	v4lConfig, err = device.GetConfig()
+	if err != nil {
+		return
+	}
+
+	waitTime := 1000 / v4lConfig.FPS.N
+
+	const ringCount = 2
+	rings = make([][]byte, ringCount)
+	for i := range rings {
+		rings[i] = make([]byte, bufInfo.BufferSize)
+	}
+
+	log.Printf("buffer size: %d - wait time: %d ms",
+		bufInfo.BufferSize, waitTime)
 
 	for {
-		time.Sleep(time.Millisecond * 2)
 		select {
 		case <-done:
 			err = writer.Close()
@@ -152,14 +164,17 @@ func (activity *Activity) Pipe(writer *io.PipeWriter, done chan int) {
 			if err != nil {
 				return
 			}
-			count, err = buf.Read(pixels)
+			byteCount, err = buf.Read(rings[ringIndex])
 			if err == nil {
-				_, err = writer.Write(pixels[:count])
+				_, err = writer.Write(rings[ringIndex][:byteCount])
 			}
-
 			if err != nil {
 				log.Println("writePixels", err)
 				return
+			}
+			ringIndex++
+			if ringIndex >= ringCount {
+				ringIndex = 0
 			}
 		}
 	}
